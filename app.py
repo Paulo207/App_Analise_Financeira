@@ -1,237 +1,185 @@
 import pandas as pd
 import numpy as np
 import streamlit as st
-import matplotlib.pyplot as plt
-import seaborn as sns
+import plotly.express as px
 
 # ========================
 # Configurações globais
 # ========================
-sns.set(style="whitegrid")
-st.set_page_config(page_title="Análise Exploratória e Financeira", layout="wide")
+st.set_page_config(
+    page_title="Análise Exploratória e Financeira Avançada",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
+plot_template = "seaborn"
 
 # ========================
-# Normalização Arrow-safe
+# Carregamento de dados com cache
 # ========================
-def normalizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
+@st.cache_data(show_spinner="Carregando dados...")
+def load_data(file, sep=",", encoding="utf-8"):
+    try:
+        if file.name.endswith((".xlsx", ".xls")):
+            return pd.read_excel(file)
+        else:
+            return pd.read_csv(file, sep=sep, encoding=encoding, low_memory=False)
+    except Exception as e:
+        st.error(f"Erro ao ler o arquivo: {e}")
+        return None
+
+# ========================
+# Normalização segura de tipos
+# ========================
+def normalizar_tipos_seguro(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
-
     for col in df.columns:
-        # Normaliza valores "nulos" textuais
-        df[col] = df[col].replace(
-            ["nan", "NaN", "None", "", None],
-            np.nan
-        )
-
-        # Tenta converter para numérico
+        series = df[col].replace(["", "nan", "NaN", "None", None], np.nan)
         try:
-            df[col] = pd.to_numeric(df[col])
-        except Exception:
-            df[col] = df[col].astype(str)
-
-    # Converte inteiros nulos (Int64) para float
-    for col in df.select_dtypes(include=["Int64"]).columns:
-        df[col] = df[col].astype(float)
-
+            converted = pd.to_numeric(series, errors="coerce")
+            if converted.notna().any():
+                df[col] = converted
+            else:
+                df[col] = series.astype(str)
+        except:
+            df[col] = series.astype(str)
+    
+    for col in df.select_dtypes(include=["int64", "float64", "Int64", "Float64"]).columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    
+    df = df.dropna(how="all", axis=1)
     return df
-
-
-def dataframe_arrow_safe(df: pd.DataFrame) -> pd.DataFrame:
-    """Garante que o DataFrame é exibível pelo Streamlit/Arrow."""
-    df = df.copy()
-    for col in df.columns:
-        if not pd.api.types.is_numeric_dtype(df[col]):
-            df[col] = df[col].astype(str)
-    return df
-
 
 # ========================
-# Detecção automática de colunas financeiras
+# Detecção de colunas financeiras
 # ========================
 def detectar_colunas_financeiras(df: pd.DataFrame):
-    palavras_chave = [
-        "valor", "preço", "preco", "custo",
-        "receita", "total", "mensal", "anual",
-        "faturamento", "pagamento", "r$", "taxa"
+    palavras_chave = ["valor", "preço", "preco", "custo", "total", "mensal", "anual", "faturamento", "receita"]
+    return [
+        col for col in df.select_dtypes(include=["float64", "int64"]).columns
+        if any(palavra in col.lower() for palavra in palavras_chave)
     ]
-
-    candidatos = []
-    for col in df.select_dtypes(include=[np.number]).columns:
-        nome = col.lower()
-        if any(p in nome for p in palavras_chave):
-            candidatos.append(col)
-
-    return candidatos
-
 
 # ========================
 # App principal
 # ========================
 def main():
-    st.title("📊 Análise Exploratória e Financeira de CSV")
-    st.markdown("Upload de qualquer CSV com análises automáticas e indicadores financeiros.")
+    st.title("📊 Análise Exploratória e Financeira Avançada")
+    st.markdown("Upload de **CSV ou Excel** → análises seguras e gráficos interativos.")
 
-    # ========================
-    # Upload
-    # ========================
-    st.sidebar.header("1️⃣ Upload do CSV")
-
-    arquivo = st.sidebar.file_uploader("Selecione um arquivo CSV", type=["csv"])
+    st.sidebar.header("1️⃣ Upload do Arquivo")
+    arquivo = st.sidebar.file_uploader("Selecione um arquivo", type=["csv", "xlsx", "xls"])
 
     if arquivo is None:
-        st.info("⬅️ Faça o upload de um arquivo CSV para iniciar.")
-        return
+        st.info("⬅️ Faça o upload para começar.")
+        st.stop()
 
-    sep = st.sidebar.selectbox("Separador", [",", ";", "|", "\t"])
-    encoding = st.sidebar.selectbox("Encoding", ["utf-8", "latin-1", "iso-8859-1"])
+    sep = st.sidebar.selectbox("Separador (CSV)", [",", ";", "|", "\t"])
+    encoding = st.sidebar.selectbox("Encoding", ["utf-8", "latin-1", "iso-8859-1", "cp1252"])
 
-    try:
-        df = pd.read_csv(arquivo, sep=sep, encoding=encoding)
-    except Exception as e:
-        st.error(f"Erro ao ler o arquivo: {e}")
-        return
+    df_raw = load_data(arquivo, sep, encoding)
+    if df_raw is None:
+        st.stop()
 
-    df = normalizar_tipos(df)
+    with st.spinner("Normalizando dados..."):
+        df = normalizar_tipos_seguro(df_raw)
 
-    # ========================
-    # Pré-visualização
-    # ========================
-    st.subheader("🔍 Pré-visualização")
-    st.write(f"Linhas: {df.shape[0]} | Colunas: {df.shape[1]}")
-    st.dataframe(dataframe_arrow_safe(df.head()), use_container_width=True)
+    st.success(f"✅ {df.shape[0]:,} linhas × {df.shape[1]} colunas")
 
-    # ========================
-    # Informações básicas
-    # ========================
-    st.subheader("ℹ️ Informações do Dataset")
+    st.sidebar.header("2️⃣ Seleção de Colunas")
+    colunas_selecionadas = st.sidebar.multiselect("Colunas", df.columns, default=df.columns.tolist())
+    df = df[colunas_selecionadas]
 
-    c1, c2 = st.columns(2)
-
-    with c1:
-        st.markdown("**Tipos de dados**")
-        st.write(df.dtypes.astype(str))
-
-    with c2:
-        st.markdown("**Valores nulos (%)**")
-        st.write((df.isna().mean() * 100).round(2))
-
-    # ========================
-    # Seleção de colunas
-    # ========================
-    st.sidebar.header("2️⃣ Seleção de colunas")
-
-    colunas = df.columns.tolist()
-    colunas_sel = st.sidebar.multiselect("Colunas a analisar", colunas, default=colunas)
-    if not colunas_sel:
-        st.warning("Selecione ao menos uma coluna.")
-        return
-
-    df = df[colunas_sel]
-
-    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    cat_cols = [c for c in df.columns if c not in num_cols]
-
-    # ========================
-    # Filtros
-    # ========================
     st.sidebar.header("3️⃣ Filtros")
-    df_filtrado = df.copy()
+    with st.sidebar.form("filtros"):
+        df_filtrado = df.copy()
+        num_cols = df.select_dtypes(include="number").columns.tolist()
+        cat_cols = df.select_dtypes(exclude="number").columns.tolist()
 
-    # Filtros categóricos
-    for col in cat_cols:
-        valores = df_filtrado[col].dropna().astype(str).unique().tolist()
-        if 0 < len(valores) <= 50:
-            sel = st.sidebar.multiselect(col, sorted(valores), default=sorted(valores))
-            df_filtrado = df_filtrado[df_filtrado[col].astype(str).isin(sel)]
+        for col in cat_cols:
+            uniques = sorted(df_filtrado[col].dropna().astype(str).unique())
+            if 1 < len(uniques) <= 50:
+                sel = st.multiselect(col, uniques, default=uniques)
+                df_filtrado = df_filtrado[df_filtrado[col].astype(str).isin(sel)]
 
-    # Filtros numéricos
-    for col in num_cols:
-        serie = df_filtrado[col].dropna()
-        if serie.empty:
-            continue
-        min_v, max_v = float(serie.min()), float(serie.max())
-        if min_v < max_v:
-            intervalo = st.sidebar.slider(col, min_v, max_v, (min_v, max_v))
-            df_filtrado = df_filtrado[df_filtrado[col].between(*intervalo)]
+        for col in num_cols:
+            min_v, max_v = df_filtrado[col].min(), df_filtrado[col].max()
+            if pd.notna(min_v) and pd.notna(max_v) and min_v != max_v:
+                intervalo = st.slider(col, float(min_v), float(max_v), (float(min_v), float(max_v)))
+                df_filtrado = df_filtrado[df_filtrado[col].between(*intervalo)]
 
-    st.subheader("📑 Dados Filtrados")
-    st.write(f"Linhas: {df_filtrado.shape[0]}")
-    st.dataframe(dataframe_arrow_safe(df_filtrado.head()), use_container_width=True)
+        st.form_submit_button("Aplicar")
 
-    # Atualiza tipos depois dos filtros
-    num_cols_f = df_filtrado.select_dtypes(include=[np.number]).columns.tolist()
-    cat_cols_f = [c for c in df_filtrado.columns if c not in num_cols_f]
+    st.subheader("🔍 Dados Filtrados")
+    st.dataframe(df_filtrado.head(200), width="stretch")
 
-    # ========================
-    # Indicadores Financeiros
-    # ========================
-    colunas_fin = detectar_colunas_financeiras(df_filtrado)
+    st.subheader("ℹ️ Informações")
+    c1, c2 = st.columns(2)
+    with c1: st.write("**Tipos**", df_filtrado.dtypes)
+    with c2: st.write("**Nulos (%)**", (df_filtrado.isna().mean() * 100).round(2))
 
-    if colunas_fin:
-        st.subheader("💰 Indicadores Financeiros Automáticos")
+    colunas_financeiras = detectar_colunas_financeiras(df_filtrado)
+    if colunas_financeiras:
+        st.subheader("💰 Análise Financeira")
+        col_principal = st.selectbox("Coluna financeira", colunas_financeiras)
+        valores = df_filtrado[col_principal].dropna()
 
-        col_fin = st.selectbox("Coluna financeira", colunas_fin)
-        serie = df_filtrado[col_fin].dropna().astype(float)
+        if not valores.empty:
+            total = valores.sum()
+            media = valores.mean()
+            mediana = valores.median()
 
-        if not serie.empty:
-            total = serie.sum()
-            media = serie.mean()
-            mediana = serie.median()
-            minimo = serie.min()
-            maximo = serie.max()
-            desvio = serie.std()
-            cv = (desvio / media * 100) if media != 0 else 0
+            cols = st.columns(4)
+            cols[0].metric("Total", f"R$ {total:,.2f}")
+            cols[1].metric("Média", f"R$ {media:,.2f}")
+            cols[2].metric("Mediana", f"R$ {mediana:,.2f}")
+            cols[3].metric("Registros", len(valores))
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Total", f"R$ {total:,.2f}")
-            m2.metric("Média", f"R$ {media:,.2f}")
-            m3.metric("Máximo", f"R$ {maximo:,.2f}")
-            m4.metric("Mínimo", f"R$ {minimo:,.2f}")
+            top10 = df_filtrado.nlargest(10, col_principal)
+            st.markdown("### 🏆 Top 10")
+            st.dataframe(top10, width="stretch")
 
-            m5, m6, m7, m8 = st.columns(4)
-            m5.metric("Mediana", f"R$ {mediana:,.2f}")
-            m6.metric("Desvio Padrão", f"R$ {desvio:,.2f}")
-            m7.metric("Coef. Variação", f"{cv:.2f}%")
-            m8.metric("Registros", len(serie))
+            t1, t2, t3 = st.tabs(["🍕 Pizza", "📊 Barra", "🌳 Treemap"])
+            with t1:
+                fig = px.pie(top10, values=col_principal, names=top10.index, template=plot_template)
+                st.plotly_chart(fig)
+            with t2:
+                fig = px.bar(top10, x=col_principal, y=top10.index, orientation="h", template=plot_template)
+                st.plotly_chart(fig)
+            with t3:
+                fig = px.treemap(top10, path=[top10.index], values=col_principal, template=plot_template)
+                st.plotly_chart(fig)
 
-            st.markdown("### 🏆 Top 5 Valores")
-            top5 = df_filtrado.sort_values(col_fin, ascending=False).head(5)
-            st.dataframe(dataframe_arrow_safe(top5[[col_fin]]), use_container_width=True)
+    if num_cols:
+        st.subheader("📈 Exploração Visual")
+        tabs = st.tabs(["Histograma", "Box Plot", "Dispersão", "Correlação"])
 
-            st.markdown("### 📊 Distribuição da coluna financeira")
-            fig, ax = plt.subplots(figsize=(6, 4))
-            sns.histplot(serie, kde=True, ax=ax)
-            ax.set_xlabel(col_fin)
-            st.pyplot(fig)
-    else:
-        st.info("Nenhuma coluna financeira detectada automaticamente (nome da coluna não parece financeiro).")
+        with tabs[0]:
+            col = st.selectbox("Variável", num_cols, key="h")
+            fig = px.histogram(df_filtrado, x=col, template=plot_template)
+            st.plotly_chart(fig)
 
-    # ========================
-    # Correlação
-    # ========================
-    if len(num_cols_f) >= 2:
-        st.subheader("🔗 Correlação Numérica")
-        corr = df_filtrado[num_cols_f].corr()
-        if corr.isna().all().all():
-            st.info("Não há dados numéricos suficientes para calcular a correlação.")
-        else:
-            fig, ax = plt.subplots(figsize=(6, 5))
-            sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", ax=ax)
-            st.pyplot(fig)
+        with tabs[1]:
+            col = st.selectbox("Variável", num_cols, key="b")
+            fig = px.box(df_filtrado, y=col, template=plot_template)
+            st.plotly_chart(fig)
 
-    # ========================
-    # Exportação
-    # ========================
-    st.subheader("⬇️ Exportar Dados Filtrados")
-    csv = df_filtrado.to_csv(index=False).encode("utf-8-sig")
-    st.download_button(
-        "Baixar CSV filtrado",
-        data=csv,
-        file_name="dados_filtrados.csv",
-        mime="text/csv"
-    )
+        with tabs[2]:
+            if len(num_cols) >= 2:
+                x = st.selectbox("X", num_cols, key="sx")
+                y = st.selectbox("Y", num_cols, index=1, key="sy")
+                fig = px.scatter(df_filtrado, x=x, y=y, template=plot_template)
+                st.plotly_chart(fig)
 
+        with tabs[3]:
+            if len(num_cols) >= 2:
+                corr = df_filtrado[num_cols].corr()
+                fig = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r", template=plot_template)
+                st.plotly_chart(fig)
+
+    st.subheader("⬇️ Exportar")
+    csv = df_filtrado.to_csv(index=False, encoding="utf-8-sig").encode()
+    st.download_button("Baixar CSV", data=csv, file_name="dados_filtrados.csv", mime="text/csv")
 
 if __name__ == "__main__":
     main()
